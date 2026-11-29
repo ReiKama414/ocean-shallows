@@ -29,14 +29,12 @@ interface State {
   fps: number
 
   setTool: (t: SpeciesId) => void
-  setSpawnCount: (n: number) => void
   setDensity: (v: number) => void
   setSpeed: (v: number) => void
   setCurrent: (v: number) => void
   togglePause: () => void
   setEnv: (e: EnvId) => void
   cycleEnv: () => void
-  setQuality: (q: Quality) => void
   set: (p: Partial<State>) => void
   toggleSound: () => void
   setVolume: (v: number) => void
@@ -45,9 +43,12 @@ interface State {
   school: () => void
 }
 
+/** how many creatures one click or drop adds */
+export const SPAWN_COUNT: Record<SpeciesId, number> = { manta: 1, ray: 2, jelly: 3, fish: 8, turtle: 1 }
+
 export const useStore = create<State>((set, get) => ({
   tool: 'manta',
-  spawnCount: 3,
+  spawnCount: SPAWN_COUNT.manta,
   density: 1,
   speed: 1,
   current: 1,
@@ -66,11 +67,7 @@ export const useStore = create<State>((set, get) => ({
   counts: { manta: 0, ray: 0, jelly: 0, fish: 0, turtle: 0 },
   fps: 60,
 
-  setTool: (tool) => {
-    const n = tool === 'fish' ? 8 : tool === 'jelly' ? 3 : tool === 'ray' ? 2 : 1
-    set({ tool, spawnCount: n })
-  },
-  setSpawnCount: (spawnCount) => set({ spawnCount }),
+  setTool: (tool) => set({ tool, spawnCount: SPAWN_COUNT[tool] }),
   setDensity: (density) => {
     sim.setDensity(density)
     set({ density })
@@ -97,7 +94,6 @@ export const useStore = create<State>((set, get) => ({
     const order: EnvId[] = ['day', 'dusk', 'night']
     get().setEnv(order[(order.indexOf(get().env) + 1) % order.length])
   },
-  setQuality: (quality) => set({ quality }),
   set: (p) => set(p),
   toggleSound: () => {
     const sound = !get().sound
@@ -120,8 +116,7 @@ export const useStore = create<State>((set, get) => ({
     set({ selectedId: null })
   },
   school: () => {
-    sim.spawnSchool(get().tool)
     sim.touch()
-    audio.splash(0.8)
+    if (sim.spawnSchool(get().tool) > 0) audio.splash(0.8)
   },
 }))

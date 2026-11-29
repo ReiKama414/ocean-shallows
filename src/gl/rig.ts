@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { sim } from '../sim/simulation'
 import { SPECIES, SPECIES_IDS, type SpeciesId } from '../sim/species'
-import { world, setWorldAspect, decor, obstacles, depthFromSd, shoreFieldW } from '../sim/world'
+import { world, setWorldAspect, decor, obstacles, depthFromSd, shoreFieldW, type DecorKind } from '../sim/world'
 import { ripples } from '../sim/fx'
 import { SU, MAX_OBS } from './glsl'
 import { EU } from './env'
@@ -39,11 +39,22 @@ const GEOS: Record<SpeciesId, () => THREE.BufferGeometry> = {
   turtle: turtleGeometry,
 }
 
+function makeDecorSets(): Record<DecorKind, { geo: THREE.BufferGeometry; mat: THREE.ShaderMaterial }> {
+  return {
+    rock: { geo: rockGeometry(), mat: makeDecorMaterial('rock') },
+    brain: { geo: brainGeometry(), mat: makeDecorMaterial('coral') },
+    branch: { geo: branchGeometry(), mat: makeDecorMaterial('coral') },
+    table: { geo: tableGeometry(), mat: makeDecorMaterial('coral') },
+    grass: { geo: grassGeometry(), mat: makeDecorMaterial('grass') },
+  }
+}
+
 export class OceanRig {
   scene = new THREE.Scene()
   cam = new THREE.OrthographicCamera(-30, 30, 17, -17, 0.1, 100)
   species = {} as Record<SpeciesId, SpeciesRig>
   private decorGroup = new THREE.Group()
+  private decorSets = makeDecorSets()
   private decorVersion = -1
   private sceneRT: THREE.WebGLRenderTarget
   private rip: THREE.WebGLRenderTarget[] = []
@@ -169,21 +180,14 @@ export class OceanRig {
       this.decorGroup.remove(ch)
       ;(ch as THREE.InstancedMesh).dispose()
     }
-    const sets: Record<string, { geo: THREE.BufferGeometry; mat: THREE.ShaderMaterial; items: typeof decor }> = {
-      rock: { geo: rockGeometry(), mat: makeDecorMaterial('rock'), items: [] },
-      brain: { geo: brainGeometry(), mat: makeDecorMaterial('coral'), items: [] },
-      branch: { geo: branchGeometry(), mat: makeDecorMaterial('coral'), items: [] },
-      table: { geo: tableGeometry(), mat: makeDecorMaterial('coral'), items: [] },
-      grass: { geo: grassGeometry(), mat: makeDecorMaterial('grass'), items: [] },
-    }
-    for (const d of decor) sets[d.kind].items.push(d)
     const dummy = new THREE.Object3D()
     const col = new THREE.Color()
-    for (const key of Object.keys(sets)) {
-      const s = sets[key]
-      if (!s.items.length) continue
-      const mesh = new THREE.InstancedMesh(s.geo, s.mat, s.items.length)
-      s.items.forEach((d, i) => {
+    for (const key of Object.keys(this.decorSets) as DecorKind[]) {
+      const s = this.decorSets[key]
+      const items = decor.filter((d) => d.kind === key)
+      if (!items.length) continue
+      const mesh = new THREE.InstancedMesh(s.geo, s.mat, items.length)
+      items.forEach((d, i) => {
         const y = -depthFromSd(shoreFieldW(d.x, d.z))
         dummy.position.set(d.x, y - (d.kind === 'rock' ? 0.12 * d.s : 0.04), d.z)
         dummy.rotation.set(0, d.rot, 0)
@@ -301,5 +305,20 @@ export class OceanRig {
   dispose() {
     this.sceneRT.dispose()
     for (const r of this.rip) r.dispose()
+    for (const ch of this.decorGroup.children) (ch as THREE.InstancedMesh).dispose()
+    for (const s of Object.values(this.decorSets)) {
+      s.geo.dispose()
+      s.mat.dispose()
+    }
+    for (const r of Object.values(this.species)) {
+      r.geo.dispose()
+      ;(r.main.material as THREE.Material).dispose()
+      ;(r.shadow.material as THREE.Material).dispose()
+    }
+    this.floor.geometry.dispose()
+    ;(this.floor.material as THREE.Material).dispose()
+    this.fsQuad.geometry.dispose()
+    this.ripMat.dispose()
+    this.compMat.dispose()
   }
 }

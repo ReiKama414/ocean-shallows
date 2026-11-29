@@ -5,7 +5,7 @@ import { setEnvironment } from './gl/env'
 import { sim } from './sim/simulation'
 import { world } from './sim/world'
 import { pushRipple } from './sim/fx'
-import { useStore, type Quality } from './store'
+import { useStore, SPAWN_COUNT, type Quality } from './store'
 import type { SpeciesId } from './sim/species'
 import { audio } from './audio'
 
@@ -69,7 +69,8 @@ function Driver() {
       a.fpsT = 0
       useStore.setState({ fps })
       const st = useStore.getState()
-      if (st.autoQuality && a.age > 4 && !st.paused) {
+      // a background or throttled tab reports a low frame rate that says nothing about the GPU
+      if (st.autoQuality && a.age > 4 && !st.paused && document.visibilityState === 'visible' && document.hasFocus()) {
         a.slow = fps < 28 ? a.slow + 1 : 0
         if (a.slow >= 3) {
           a.slow = 0
@@ -94,6 +95,7 @@ function bindPointer(el: HTMLCanvasElement) {
   let lz = 0
   let lt = 0
   let hold = 0
+  let pointer = -1
   let px = 0
   let pz = 0
 
@@ -108,7 +110,10 @@ function bindPointer(el: HTMLCanvasElement) {
   }
 
   const onDown = (e: PointerEvent) => {
+    // one primary pointer at a time: extra fingers or buttons must not start a second spawn timer
+    if (e.button !== 0 || down) return
     el.setPointerCapture(e.pointerId)
+    pointer = e.pointerId
     down = true
     sim.touch()
     const [x, z] = toWorld(el, e)
@@ -125,7 +130,12 @@ function bindPointer(el: HTMLCanvasElement) {
       return
     }
     if (st.selectedId !== null) useStore.setState({ selectedId: null })
-    if (st.settingsOpen) useStore.setState({ settingsOpen: false })
+    // a click that only dismisses the settings panel should not also add creatures
+    if (st.settingsOpen) {
+      useStore.setState({ settingsOpen: false })
+      down = false
+      return
+    }
     spawnHere(st.spawnCount, true)
     sim.disturb(x, z, 0, 0, 0.9, 3.5)
     hold = window.setInterval(() => {
@@ -135,6 +145,7 @@ function bindPointer(el: HTMLCanvasElement) {
   }
 
   const onMove = (e: PointerEvent) => {
+    if (down && e.pointerId !== pointer) return
     const [x, z] = toWorld(el, e)
     px = x
     pz = z
@@ -155,19 +166,25 @@ function bindPointer(el: HTMLCanvasElement) {
     }
   }
 
-  const onUp = () => {
+  const release = () => {
     down = false
     window.clearInterval(hold)
+  }
+  const onUp = (e: PointerEvent) => {
+    if (e.pointerId === pointer) release()
   }
 
   const onKey = (e: KeyboardEvent) => {
     const st = useStore.getState()
-    if (e.target instanceof HTMLInputElement) return
+    if (e.ctrlKey || e.metaKey || e.altKey) return // leave browser shortcuts alone
     if (e.key === 'Escape') useStore.setState({ selectedId: null, photo: false, settingsOpen: false })
+    else if (e.repeat) return
     else if (e.key === ' ') {
+      // a button reached with the keyboard keeps its normal Space behaviour
+      if (e.target instanceof Element && e.target.matches('button:focus-visible')) return
       e.preventDefault()
       st.togglePause()
-    } else if (e.key === 'p' || e.key === 'P') useStore.setState({ photo: !st.photo })
+    } else if (e.key === 'p' || e.key === 'P') useStore.setState({ photo: !st.photo, selectedId: null, settingsOpen: false })
     else if (e.key === 'f' || e.key === 'F') toggleFullscreen()
     else if ('12345'.includes(e.key) && e.key.length === 1) st.setTool((['manta', 'ray', 'jelly', 'fish', 'turtle'] as const)[Number(e.key) - 1])
   }
@@ -176,12 +193,16 @@ function bindPointer(el: HTMLCanvasElement) {
   el.addEventListener('pointermove', onMove)
   el.addEventListener('pointerup', onUp)
   el.addEventListener('pointercancel', onUp)
+  el.addEventListener('lostpointercapture', onUp)
+  window.addEventListener('blur', release)
   window.addEventListener('keydown', onKey)
   return () => {
     el.removeEventListener('pointerdown', onDown)
     el.removeEventListener('pointermove', onMove)
     el.removeEventListener('pointerup', onUp)
     el.removeEventListener('pointercancel', onUp)
+    el.removeEventListener('lostpointercapture', onUp)
+    window.removeEventListener('blur', release)
     window.removeEventListener('keydown', onKey)
     window.clearInterval(hold)
   }
@@ -197,7 +218,7 @@ export function dropSpawn(sp: SpeciesId, clientX: number, clientY: number, trail
   }
   const st = useStore.getState()
   sim.touch()
-  const got = sim.spawn(sp, x, z, st.spawnCount, { heading: Math.random() * Math.PI * 2 })
+  const got = sim.spawn(sp, x, z, SPAWN_COUNT[sp], { heading: Math.random() * Math.PI * 2 })
   if (got > 0) {
     pushRipple(x, z, 1.8, 0.7)
     sim.disturb(x, z, 0, 0, 0.5, 3)

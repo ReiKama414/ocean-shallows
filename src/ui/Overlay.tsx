@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useStore, type EnvId, type Quality } from '../store'
+import { useStore, SPAWN_COUNT, type EnvId, type Quality } from '../store'
 import { SPECIES, SPECIES_IDS, type SpeciesId } from '../sim/species'
 import { sim } from '../sim/simulation'
 import { world } from '../sim/world'
@@ -44,7 +44,7 @@ function Btn({ title, active, onClick, children, className = '' }: { title: stri
   )
 }
 
-function useIdle(ms: number) {
+function useIdle(ms: number, photo: boolean) {
   const [idle, setIdle] = useState(false)
   const hovering = useRef(false)
   const timer = useRef(0)
@@ -56,6 +56,8 @@ function useIdle(ms: number) {
         if (!hovering.current) setIdle(true)
       }, ms)
     }
+    // the hovered toolbar may have been unmounted (photo mode) without ever firing pointerleave
+    hovering.current = false
     wake()
     window.addEventListener('pointermove', wake)
     window.addEventListener('pointerdown', wake)
@@ -66,7 +68,7 @@ function useIdle(ms: number) {
       window.removeEventListener('keydown', wake)
       window.clearTimeout(timer.current)
     }
-  }, [ms])
+  }, [ms, photo])
   return { idle, hovering }
 }
 
@@ -79,6 +81,7 @@ function useSpeciesDrag() {
     let active = false
     const overSea = (x: number, y: number) => !(document.elementFromPoint(x, y)?.closest('.toolbar, .topright, .settings, .card'))
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return
       if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 8) active = true
       if (!active) return
       const over = overSea(ev.clientX, ev.clientY)
@@ -86,6 +89,7 @@ function useSpeciesDrag() {
       if (over) dropSpawn(sp, ev.clientX, ev.clientY, true)
     }
     const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
@@ -130,7 +134,7 @@ function Toolbar({ hidden, onHover }: { hidden: boolean; onHover: (v: boolean) =
       {drag && createPortal(
         <div className={`ghost ${drag.over ? 'over' : ''}`} style={{ left: drag.x, top: drag.y }}>
           <SpeciesIcon id={drag.sp} width={56} height={56} />
-          <b>×{useStore.getState().spawnCount}</b>
+          <b>×{SPAWN_COUNT[drag.sp]}</b>
         </div>,
         document.body,
       )}
@@ -190,7 +194,7 @@ function Settings() {
         <Seg<Quality> value={s.quality} options={[['low', '效能'], ['medium', '平衡'], ['high', '精緻']]} onChange={(q) => s.set({ quality: q, autoQuality: false })} />
       </div>
       <Toggle label="自動調整畫質" value={s.autoQuality} onChange={(v) => s.set({ autoQuality: v })} />
-      <Toggle label="自動生態模式" value={s.autoMode} onChange={(v) => { sim.autoMode = v; s.set({ autoMode: v }) }} />
+      <Toggle label="自動生態模式" value={s.autoMode} onChange={(v) => { sim.setAutoMode(v); s.set({ autoMode: v }) }} />
       <Toggle label="顯示 FPS" value={s.showFps} onChange={(v) => s.set({ showFps: v })} />
       <Toggle label="工具列自動隱藏" value={s.autoHide} onChange={(v) => s.set({ autoHide: v })} />
       <p className="hint">點選生物可查看介紹 · 按住並拖曳產生水流 · 空白鍵暫停 · P 攝影模式</p>
@@ -308,7 +312,7 @@ function PhotoUI({ show }: { show: boolean }) {
 
 export default function Overlay() {
   const s = useStore()
-  const { idle, hovering } = useIdle(4200)
+  const { idle, hovering } = useIdle(4200, s.photo)
   const envIcon = s.env === 'day' ? I.day : s.env === 'dusk' ? I.dusk : I.night
   const envName = s.env === 'day' ? '日間' : s.env === 'dusk' ? '黃昏' : '月夜'
   const toolbarHidden = s.autoHide && idle && !s.settingsOpen

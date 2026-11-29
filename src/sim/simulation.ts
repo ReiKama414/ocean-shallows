@@ -3,6 +3,7 @@ import { world, shoreFieldW, shoreDist, localDepth, obstacles, flow, flowAt } fr
 import { pushRipple } from './fx'
 
 const TAU = Math.PI * 2
+const PHASE_PERIOD = TAU * 20
 const wrap = (a: number) => {
   while (a > Math.PI) a -= TAU
   while (a < -Math.PI) a += TAU
@@ -43,7 +44,7 @@ export class Creature {
   leaving = false
   leaveAt = Infinity
   flee = 0
-  age = 0
+  dodge = 0 // side committed to while steering round a reef obstacle
 }
 
 interface Disturbance {
@@ -129,6 +130,8 @@ class Simulation {
       const x = rand(-0.92, 0.92) * world.hx
       const z = rand(-0.92, 0.92) * world.hz
       if (shoreDist(x, z) < 4 + d.size) continue
+      // pelagic species need water deep enough to hold their preferred band
+      if (!d.hugBottom && d.depth[0] >= 2.5 && localDepth(x, z) < d.depth[0] + 0.45) continue
       if (d.avoidReef && obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 2.5)) continue
       return [x, z]
     }
@@ -185,7 +188,7 @@ class Simulation {
     const p = this.randomWaterPos(sp)
     const n = Math.max(1, Math.round(d.school * (0.6 + 0.4 * this.density)))
     const h = Math.atan2(-p[1], -p[0]) + rand(-0.5, 0.5)
-    this.spawn(sp, p[0], p[1], n, { heading: h, ambient: !user })
+    return this.spawn(sp, p[0], p[1], n, { heading: h, ambient: !user })
   }
 
   private spawnArrival(sp: SpeciesId, n: number, leaveAfter: number | null) {
@@ -214,6 +217,11 @@ class Simulation {
 
   setDensity(v: number) {
     this.density = v
+  }
+
+  setAutoMode(on: boolean) {
+    this.autoMode = on
+    if (on) this.ecoSuspended = false // switching it on also repopulates a cleared sea
   }
 
   // ---------- interaction ----------
@@ -260,10 +268,26 @@ class Simulation {
         if (!c.dead) this.list[w++] = c
       }
       this.list.length = w
-    }
+    } else this.stepTransitions(Math.min(dtReal, 0.05))
     const cnt = this.counts
     cnt.manta = cnt.ray = cnt.jelly = cnt.fish = cnt.turtle = 0
     for (const c of this.list) if (!c.dying) cnt[c.sp]++
+  }
+
+  /** while paused, creatures added or removed by the user still fade in and out */
+  private stepTransitions(dt: number) {
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      if (this.fade(this.list[i], dt)) this.list.splice(i, 1)
+    }
+  }
+
+  /** advances the grow / shrink animation; true once a removed creature is gone */
+  private fade(c: Creature, dt: number) {
+    if (c.dying) {
+      c.grow -= dt / 0.7
+      if (c.grow <= 0) c.dead = true
+    } else if (c.grow < 1) c.grow = Math.min(1, c.grow + dt / 1.1)
+    return c.dead
   }
 
   private buildLists() {
@@ -303,13 +327,8 @@ class Simulation {
   private update(c: Creature, dt: number) {
     const d = SPECIES[c.sp]
     const sm = this.speedMul
-    c.age += dt
-    if (c.dying) {
-      c.grow -= dt / 0.7
-      if (c.grow <= 0) c.dead = true
-      return
-    }
-    if (c.grow < 1) c.grow = Math.min(1, c.grow + dt / 1.1)
+    this.fade(c, dt)
+    if (c.dying) return
     if (!c.leaving && this.time > c.leaveAt) c.leaving = true
 
     const ch = Math.cos(c.h)
@@ -446,7 +465,8 @@ class Simulation {
 
     // --- obstacle avoidance: beach ---
     const lookA = c.rad * 1.2 + 2 + c.s * (c.sp === 'manta' ? 2.6 : 1.5)
-    const safe = c.rad + 2.4 + c.s * 0.9
+    // mantas turn before the ~9u contour where the water is finally deep enough for them
+    const safe = c.sp === 'manta' ? 10.5 : c.rad + 2.4 + c.s * 0.9
     for (let k = 0.5; k <= 1.01; k += 0.5) {
       const sdist = shoreDist(c.x + ch * lookA * k, c.z + sh * lookA * k)
       if (sdist < safe) {
@@ -474,7 +494,9 @@ class Simulation {
         const lat = Math.abs(cross)
         if (lat < R) {
           const f = (1 - lat / R) * accel * 3.5 * Math.min(1, (R + lookA) / (dist + 0.1))
-          const sg = cross > 0 ? 1 : -1 // obstacle on our left-hand perpendicular: steer the other way
+          // steer away from the obstacle's side; keep the chosen side while it is nearly dead ahead
+          if (lat > R * 0.25 || c.dodge === 0) c.dodge = cross > 0 ? 1 : -1
+          const sg = c.dodge
           ax += sh * sg * f
           az += -ch * sg * f
           if (dist < R) {
@@ -524,10 +546,11 @@ class Simulation {
     const vx = ch * c.s + ax * dt + ch * (targetS - c.s) * dt * 1.6
     const vz = sh * c.s + az * dt + sh * (targetS - c.s) * dt * 1.6
     const na = Math.atan2(vz, vx)
-    const maxTurn = d.turn * Math.max(sm, 0.4) * (1 + c.flee * 1.3) * dt
-    const da = clamp(wrap(na - c.h), -maxTurn, maxTurn)
-    c.w += (da / dt - c.w) * Math.min(1, dt * 6)
-    c.h += da
+    const maxW = d.turn * Math.max(sm, 0.4) * (1 + c.flee * 1.3)
+    // ease the turn rate toward what steering asks for, so competing forces can't flip the heading every frame
+    const wantW = clamp(wrap(na - c.h) / dt, -maxW, maxW)
+    c.w += (wantW - c.w) * (1 - Math.exp(-dt * d.agility * Math.max(sm, 1) * (1 + c.flee)))
+    c.h = wrap(c.h + c.w * dt)
     const vmax = d.maxS * sm * (1 + 0.8 * c.flee) + 0.001
     c.s = clamp(Math.hypot(vx, vz), d.minS * 0.5 * sm, vmax)
 
@@ -537,10 +560,13 @@ class Simulation {
     c.z += (Math.sin(c.h) * c.s + flow.z * drag + dfz * (0.2 + d.drag * 0.8)) * dt
 
     // --- hard constraints (never walk onto the beach or into the reef) ---
+    // corrections are speed-limited so a deep overlap eases out instead of popping
+    const maxPush = (c.s + 1.5) * dt
     const sdist = shoreDist(c.x, c.z)
-    const minD = c.rad * 0.7 + 0.3
+    // manta wings extend about one body-scale past the center; keep that disc off the sand
+    const minD = c.sp === 'manta' ? c.scale * 1.05 + 1.2 : c.rad * 0.7 + 0.3
     if (sdist < minD) {
-      const push = (minD - sdist) * Math.min(1, 14 * dt)
+      const push = Math.min((minD - sdist) * Math.min(1, 14 * dt), maxPush)
       c.x += world.nx * push
       c.z += world.nz * push
     }
@@ -551,7 +577,7 @@ class Simulation {
         const dist = Math.hypot(dx, dz)
         const mn = o.r + c.rad * 0.6
         if (dist < mn) {
-          const push = (mn - dist) * Math.min(1, 14 * dt)
+          const push = Math.min((mn - dist) * Math.min(1, 14 * dt), maxPush)
           c.x += (dx / (dist || 1)) * push
           c.z += (dz / (dist || 1)) * push
         }
@@ -560,6 +586,19 @@ class Simulation {
     if (!c.leaving) {
       const lx = world.hx + d.margin + 5
       const lz = world.hz + d.margin + 5
+      c.x = clamp(c.x, -lx, lx)
+      c.z = clamp(c.z, -lz, lz)
+    }
+    if (c.sp === 'manta' && !c.leaving) {
+      const need = d.depth[0] + 0.45
+      const lx = world.hx + d.margin + 5
+      const lz = world.hz + d.margin + 5
+      if (localDepth(c.x, c.z) < need) {
+        // glide back to deep water; snapping there in one frame reads as a twitch
+        shoreDist(c.x, c.z)
+        c.x += world.nx * 4 * sm * dt
+        c.z += world.nz * 4 * sm * dt
+      }
       c.x = clamp(c.x, -lx, lx)
       c.z = clamp(c.z, -lz, lz)
     }
@@ -601,7 +640,8 @@ class Simulation {
         ph = d.flapHz * (0.5 + 0.6 * spN)
     }
     const prev = c.phase
-    c.phase += dt * TAU * ph * sm
+    // wrapped so GPU float precision never degrades; every shader multiple of the phase repeats within this period
+    c.phase = (c.phase + dt * TAU * ph * sm) % PHASE_PERIOD
     const tb = clamp(c.w * d.bankK, -d.maxBank, d.maxBank)
     c.bank += (tb - c.bank) * Math.min(1, dt * 3)
 

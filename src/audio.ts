@@ -27,6 +27,8 @@ class OceanAudio {
   private volume = 0.6
   private bubbleTimer = 0
   private env: Env = 'day'
+  private splashNoise: AudioBuffer | null = null
+  private sleepTimer = 0
 
   private init() {
     if (this.ctx) return
@@ -74,13 +76,19 @@ class OceanAudio {
     lfo2.start()
     flow.start()
 
+    document.addEventListener('visibilitychange', () => {
+      if (!this.enabled) return
+      if (document.hidden) void ctx.suspend()
+      else void ctx.resume()
+    })
+    this.setEnv(this.env)
     this.scheduleBubble()
   }
 
   private scheduleBubble() {
     window.clearTimeout(this.bubbleTimer)
     this.bubbleTimer = window.setTimeout(() => {
-      if (this.enabled) this.bubble(0.3 + Math.random() * 0.4)
+      if (this.enabled && this.ctx?.state === 'running') this.bubble(0.3 + Math.random() * 0.4)
       this.scheduleBubble()
     }, 900 + Math.random() * 3200)
   }
@@ -105,9 +113,13 @@ class OceanAudio {
   enable(on: boolean, volume: number) {
     this.enabled = on
     this.volume = volume
+    window.clearTimeout(this.sleepTimer)
     if (on) {
       this.init()
-      this.ctx?.resume()
+      void this.ctx?.resume()
+    } else {
+      // stop processing audio once the fade-out has finished
+      this.sleepTimer = window.setTimeout(() => void this.ctx?.suspend(), 2500)
     }
     if (this.ctx) this.master.gain.setTargetAtTime(on ? volume * 0.8 : 0, this.ctx.currentTime, 0.4)
   }
@@ -132,7 +144,7 @@ class OceanAudio {
     const ctx = this.ctx
     const t = ctx.currentTime
     const src = ctx.createBufferSource()
-    src.buffer = noiseBuffer(ctx, 0.5, 'white')
+    src.buffer = this.splashNoise ??= noiseBuffer(ctx, 0.5, 'white')
     const f = ctx.createBiquadFilter()
     f.type = 'bandpass'
     f.frequency.setValueAtTime(1400, t)

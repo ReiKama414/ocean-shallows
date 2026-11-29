@@ -58,5 +58,6 @@ export function makeSpeciesIcons(px = 128): Record<SpeciesId, string> {
     mat.dispose()
   }
   r.dispose()
+  r.forceContextLoss() // free the extra WebGL context right away
   return out
 }
